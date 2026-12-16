@@ -11,12 +11,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download SCS SDK 1.14
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://modding.scssoft.com/images/2/25/Scs_sdk_1_14.zip" -OutFile "scs_sdk.zip"
-          Expand-Archive -Path "scs_sdk.zip" -DestinationPath "scs_sdk"
-
       - name: Setup MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -25,7 +19,7 @@ jobs:
       - name: Compile ets2_realism.dll
         shell: cmd
         run: |
-          cl /O2 /EHsc /LD /Iscs_sdk\scs_sdk_1_14\include plugin.cpp user32.lib winmm.lib /Fe:ets2_realism.dll
+          cl /O2 /std:c++17 /EHsc /LD plugin.cpp user32.lib winmm.lib /Fe:ets2_realism.dll
 
       - name: Package Ready Files
         shell: pwsh
