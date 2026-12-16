@@ -8,14 +8,106 @@
 #include <thread>
 #include <algorithm>
 
-#include "scssdk_telemetry.h"
-#include "eurotrucks2/scssdk_eut2.h"
-#include "eurotrucks2/scssdk_telemetry_eut2.h"
-#include "scssdk_input.h"
-#include "scssdk_input_device.h"
-
 #pragma comment(lib, "winmm.lib")
 
+// ==========================================
+// تعريفات SCS SDK 1.14 المدمجة (x64 ABI)
+// ==========================================
+typedef uint8_t  scs_u8_t;
+typedef int32_t  scs_s32_t;
+typedef uint32_t scs_u32_t;
+typedef uint64_t scs_u64_t;
+typedef float    scs_float_t;
+typedef double   scs_double_t;
+typedef const char* scs_string_t;
+typedef void*    scs_context_t;
+typedef scs_s32_t scs_result_t;
+typedef scs_u32_t scs_value_type_t;
+typedef scs_u32_t scs_log_type_t;
+typedef scs_u32_t scs_event_t;
+typedef scs_u32_t scs_input_device_type_t;
+
+#define SCSAPI_RESULT extern "C" __declspec(dllexport) scs_result_t
+#define SCSAPI_VOID   extern "C" __declspec(dllexport) void
+
+constexpr scs_result_t SCS_RESULT_ok          = 0;
+constexpr scs_result_t SCS_RESULT_unsupported = -1;
+constexpr scs_result_t SCS_RESULT_not_found   = -4;
+constexpr scs_u32_t    SCS_U32_NIL            = 0xFFFFFFFFu;
+constexpr scs_u32_t    SCS_TELEMETRY_VERSION_1_01 = (1u << 16) | 1u;
+constexpr scs_u32_t    SCS_INPUT_VERSION_1_00     = (1u << 16) | 0u;
+constexpr scs_value_type_t SCS_VALUE_TYPE_float   = 5;
+constexpr scs_u32_t    SCS_TELEMETRY_CHANNEL_FLAG_none = 0;
+constexpr scs_input_device_type_t SCS_INPUT_DEVICE_TYPE_generic = 1;
+constexpr scs_u32_t    SCS_INPUT_EVENT_CALLBACK_FLAG_first_after_activation = 1;
+
+struct scs_value_bool_t  { scs_u8_t value; };
+struct scs_value_float_t { scs_float_t value; };
+struct scs_value_t {
+    scs_value_type_t type;
+    scs_u32_t _padding;
+    union {
+        scs_value_bool_t  value_bool;
+        scs_value_float_t value_float;
+        scs_double_t      _align[4];
+    };
+};
+
+typedef void (*scs_log_t)(const scs_log_type_t type, const scs_string_t message);
+struct scs_sdk_init_params_v100_t {
+    scs_string_t game_id;
+    scs_string_t game_name;
+    scs_u32_t    game_version;
+    scs_log_t    log;
+};
+
+typedef void (*scs_telemetry_event_callback_t)(const scs_event_t, const void* const, const scs_context_t);
+typedef void (*scs_telemetry_channel_callback_t)(const scs_string_t, const scs_u32_t, const scs_value_t* const, const scs_context_t);
+
+struct scs_telemetry_init_params_v101_t {
+    scs_sdk_init_params_v100_t common;
+    scs_result_t (*register_for_event)(const scs_event_t, const scs_telemetry_event_callback_t, const scs_context_t);
+    scs_result_t (*unregister_from_event)(const scs_event_t);
+    scs_result_t (*register_for_channel)(const scs_string_t, const scs_u32_t, const scs_value_type_t, const scs_u32_t, const scs_telemetry_channel_callback_t, const scs_context_t);
+    scs_result_t (*unregister_from_channel)(const scs_string_t, const scs_u32_t, const scs_value_type_t);
+};
+
+struct scs_input_device_input_t {
+    scs_string_t name;
+    scs_string_t display_name;
+    scs_value_type_t value_type;
+};
+
+struct scs_input_event_t {
+    scs_u32_t input_index;
+    union {
+        scs_value_bool_t  value_bool;
+        scs_value_float_t value_float;
+    };
+};
+
+typedef void (*scs_input_active_callback_t)(const scs_u8_t active, const scs_context_t context);
+typedef scs_result_t (*scs_input_event_callback_t)(scs_input_event_t* const event_info, const scs_u32_t flags, const scs_context_t context);
+
+struct scs_input_device_t {
+    scs_string_t name;
+    scs_string_t display_name;
+    scs_input_device_type_t type;
+    scs_u32_t input_count;
+    const scs_input_device_input_t* inputs;
+    scs_input_active_callback_t input_active_callback;
+    scs_input_event_callback_t  input_event_callback;
+    scs_context_t callback_context;
+};
+
+struct scs_input_init_params_v100_t {
+    scs_sdk_init_params_v100_t common;
+    scs_result_t (*register_device)(const scs_input_device_t* const device_info);
+};
+
+// ==========================================
+// الإعدادات والمنطق الأساسي للإضافة
+// ==========================================
 struct Config {
     bool enable_wind_audio = true;
     bool enable_speed_steering = true;
@@ -197,19 +289,19 @@ static void WorkerThreadFunc() {
     }
 }
 
-SCSAPI_VOID telemetry_store_speed(const scs_string_t, const scs_u32_t,
+static void telemetry_store_speed(const scs_string_t, const scs_u32_t,
                                   const scs_value_t* const value, const scs_context_t) {
     if (value && value->type == SCS_VALUE_TYPE_float) {
         g_speed_kmh.store(std::fabs(value->value_float.value) * 3.6f);
     }
 }
 
-SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_init_params_t* const params) {
+SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const void* const params) {
     if (version != SCS_TELEMETRY_VERSION_1_01) return SCS_RESULT_unsupported;
 
     const auto* vparams = static_cast<const scs_telemetry_init_params_v101_t*>(params);
     vparams->register_for_channel(
-        SCS_TELEMETRY_TRUCK_CHANNEL_speed,
+        "truck.speed",
         SCS_U32_NIL,
         SCS_VALUE_TYPE_float,
         SCS_TELEMETRY_CHANNEL_FLAG_none,
@@ -238,8 +330,8 @@ static scs_input_device_input_t g_input_def = {
     SCS_VALUE_TYPE_float
 };
 
-SCSAPI_RESULT input_event_callback(scs_input_event_t* const event_info,
-                                   const scs_u32_t flags, const scs_context_t) {
+static scs_result_t input_event_callback(scs_input_event_t* const event_info,
+                                         const scs_u32_t flags, const scs_context_t) {
     if (flags & SCS_INPUT_EVENT_CALLBACK_FLAG_first_after_activation) {
         event_info->input_index = 0;
         event_info->value_float.value = g_steer_axis.load();
@@ -256,18 +348,19 @@ SCSAPI_RESULT input_event_callback(scs_input_event_t* const event_info,
     return SCS_RESULT_not_found;
 }
 
-SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_params_t* const params) {
+SCSAPI_RESULT scs_input_init(const scs_u32_t version, const void* const params) {
     if (version != SCS_INPUT_VERSION_1_00) return SCS_RESULT_unsupported;
     const auto* vparams = static_cast<const scs_input_init_params_v100_t*>(params);
 
     scs_input_device_t dev = {};
-    dev.name              = "ets2_realism_steer";
-    dev.display_name      = "ETS2 Speed-Sensitive Steering";
-    dev.type              = SCS_INPUT_DEVICE_TYPE_generic;
-    dev.input_count       = 1;
-    dev.inputs            = &g_input_def;
+    dev.name                 = "ets2_realism_steer";
+    dev.display_name         = "ETS2 Speed-Sensitive Steering";
+    dev.type                 = SCS_INPUT_DEVICE_TYPE_generic;
+    dev.input_count          = 1;
+    dev.inputs               = &g_input_def;
+    dev.input_active_callback = nullptr;
     dev.input_event_callback = input_event_callback;
-    dev.callback_context  = nullptr;
+    dev.callback_context     = nullptr;
 
     return vparams->register_device(&dev);
 }
